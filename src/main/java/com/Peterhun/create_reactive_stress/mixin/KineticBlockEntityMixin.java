@@ -1,9 +1,9 @@
 package com.Peterhun.create_reactive_stress.mixin;
 
+import com.Peterhun.create_reactive_stress.ReactiveStressNetwork;
 import com.Peterhun.create_reactive_stress.UtilityHelperClass;
 import com.llamalad7.mixinextras.sugar.Local;
 import com.simibubi.create.api.stress.BlockStressValues;
-import com.simibubi.create.content.kinetics.KineticNetwork;
 import com.simibubi.create.content.kinetics.base.KineticBlockEntity;
 
 
@@ -19,6 +19,7 @@ import net.createmod.catnip.data.Iterate;
 import net.createmod.catnip.lang.LangBuilder;
 import net.minecraft.ChatFormatting;
 import net.minecraft.network.chat.Component;
+import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.block.state.properties.BlockStateProperties;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Overwrite;
@@ -41,9 +42,7 @@ import static net.minecraft.ChatFormatting.GRAY;
 public abstract class KineticBlockEntityMixin{
 
     @Shadow protected float lastStressApplied;
-
-    @Shadow
-    public abstract KineticNetwork getOrCreateNetwork();
+    @Shadow protected boolean overStressed;
 
     /**
      * @author Peterhun
@@ -55,7 +54,16 @@ public abstract class KineticBlockEntityMixin{
         KineticBlockEntity self = (KineticBlockEntity)(Object)this;
         float baseImpact = (float) BlockStressValues.getImpact(self.getBlockState().getBlock());
 
-        return (float) (baseImpact * createReactiveStress$GetConfig(self));
+        float impact = (float) (baseImpact * createReactiveStress$GetConfig(self));
+        // An overloaded mixer can abort a recipe and clear running before the next stress check.
+        // Keep charging for the pending recipe so the network cannot restart on its idle load.
+        if (self instanceof MechanicalMixerBlockEntity mixer && !mixer.running && overStressed
+                && lastStressApplied > baseImpact && mixer.getLevel() instanceof ServerLevel
+                && !((MechanicalMixerAccessor) mixer).createReactiveStress$getMatchingRecipes().isEmpty()) {
+            impact = (float) (baseImpact * UtilityHelperClass.createReactiveStress$valueMixer);
+        }
+        this.lastStressApplied = impact;
+        return impact;
     }
 
 
@@ -106,7 +114,6 @@ public abstract class KineticBlockEntityMixin{
         // Only run on server side
         assert self.getLevel() != null;
         if (self.getLevel().isClientSide()) return;
-        if (overStressed) return;
 
         createReactiveStress$reactiveStressTickCounter++;
 
@@ -114,21 +121,10 @@ public abstract class KineticBlockEntityMixin{
         createReactiveStress$reactiveStressTickCounter = 0;
 
 
-        if (getOrCreateNetwork() != null) {
-            float impact = calculateStressApplied();
-
-            if (Math.abs(impact - lastStressApplied) > 1e-4f) {
-                lastStressApplied = impact;
-                getOrCreateNetwork().updateStressFor(self, impact);
-                self.setChanged();
-            }
-        }
+        ReactiveStressNetwork.refresh(self);
     }
 
 
-
-    @Shadow
-    protected boolean overStressed;
 
     @Shadow
     public abstract float getTheoreticalSpeed();
